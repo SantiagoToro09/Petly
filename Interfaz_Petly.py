@@ -5,23 +5,24 @@ from recordatorio import Recordatorio
 
 
 class InterfazPetly:
-    def __init__(self, backend, mascotas_base, usuarios, sistema_alertas, recordatorios):
+    def __init__(self, backend, mascotas_base, usuarios, sistema_alertas, recordatorios, cliente_mqtt=None):
         self.__backend = backend
         self.__usuarios = {u.obtener_etiqueta(): u for u in usuarios}
         self.__sistema_alertas = sistema_alertas
         self.__recordatorios = list(recordatorios)
+        self.__cliente_mqtt = cliente_mqtt
         self.__mascotas = {}
         self.__id_seleccionado = None
+        self.__alerta_activa = False
 
         self.__sincronizar_mascotas(mascotas_base)
 
-        # Ventana principal más compacta
         self.root = tk.Tk()
-        self.root.title("Petly - Cuidado de Mascotas")
-        self.root.geometry("950x560")
+        self.root.title("Petly - Cuidado Inteligente de Mascotas (IoT)")
+        self.root.geometry("980x600")
         self.root.configure(bg="#F4F6F9")
+        self.__poner_icono_perrito()
 
-        # Variables de control
         self.var_mascota = tk.StringVar()
         self.var_usuario = tk.StringVar()
         self.var_actividad = tk.StringVar()
@@ -32,6 +33,36 @@ class InterfazPetly:
         self.__construir_menu()
         self.__construir_interfaz()
         self.__cargar_datos_desde_excel()
+
+        if self.__cliente_mqtt:
+            self.__cliente_mqtt.conectar()
+
+    def __poner_icono_perrito(self):
+        colores = {"B": "#5C3A21", "T": "#D29B63", "C": "#FFF3E0", "P": "#FF8A80"}
+        dibujo = [
+            "..BB........BB..",
+            ".BBBB......BBBB.",
+            "BBBBBBBBBBBBBBBB",
+            "BBBTTTTTTTTTTBBB",
+            "BBBTTTTTTTTTTBBB",
+            "BBTTTTTTTTTTTTBB",
+            "BBTTBBTTTTBBTTBB",
+            "BBTTBBTTTTBBTTBB",
+            ".BTTTTCCCCTTTTB.",
+            ".BTTTTCBBCTTTTB.",
+            "..TTTCCBBCCCTT..",
+            "..TTTTCCCCTTTT..",
+            "...TTTTPPTTTT...",
+            "....TTTPPTTT....",
+            ".....TTTTTT.....",
+            "................"
+        ]
+        self.icono_perro = tk.PhotoImage(width=16, height=16)
+        for y, fila in enumerate(dibujo):
+            for x, letra in enumerate(fila):
+                if letra in colores:
+                    self.icono_perro.put(colores[letra], (x, y))
+        self.root.iconphoto(True, self.icono_perro)
 
     def __sincronizar_mascotas(self, mascotas_base):
         guardadas = self.__backend.leer_mascotas()
@@ -50,7 +81,7 @@ class InterfazPetly:
         menu_archivo.add_command(label="Abrir Excel...", command=self.__abrir_excel)
         menu_archivo.add_command(label="Exportar copia...", command=self.__exportar_excel)
         menu_archivo.add_separator()
-        menu_archivo.add_command(label="Salir", command=self.root.quit)
+        menu_archivo.add_command(label="Salir", command=self.__cerrar_aplicacion)
         barra_menu.add_cascade(label="Archivo", menu=menu_archivo)
 
         menu_gestion = tk.Menu(barra_menu, tearoff=0)
@@ -61,12 +92,11 @@ class InterfazPetly:
         self.root.config(menu=barra_menu)
 
     def __construir_interfaz(self):
-        # Encabezado simple
         header = tk.Frame(self.root, bg="#1F4E78", padx=15, pady=8)
         header.pack(fill="x")
 
         tk.Label(
-            header, text="🐾 PETLY | Control de Mascotas",
+            header, text="🐾 PETLY | Control de Mascotas + Wokwi IoT",
             font=("Segoe UI", 13, "bold"), bg="#1F4E78", fg="white"
         ).pack(side="left")
 
@@ -76,11 +106,10 @@ class InterfazPetly:
         )
         self.lbl_archivo_actual.pack(side="right")
 
-        # Contenedor principal
         contenedor = tk.Frame(self.root, bg="#F4F6F9", padx=10, pady=10)
         contenedor.pack(fill="both", expand=True)
 
-        # --- PANEL IZQUIERDO: FORMULARIO ---
+        # Panel izquierdo: Formulario + Controles IoT MQTT
         form = tk.LabelFrame(contenedor, text=" Registrar Actividad ", bg="white", padx=12, pady=10, font=("Segoe UI", 9, "bold"))
         form.pack(side="left", fill="y", padx=(0, 10))
 
@@ -112,26 +141,43 @@ class InterfazPetly:
 
         tk.Label(form, text="Observaciones:", bg="white").pack(anchor="w")
         self.entry_obs = tk.Entry(form, textvariable=self.var_observaciones, width=30)
-        self.entry_obs.pack(fill="x", pady=(2, 12))
+        self.entry_obs.pack(fill="x", pady=(2, 10))
         self.entry_obs.bind("<Return>", lambda e: self.__registrar_actividad())
 
-        # Botón principal + fila compacta de acciones
         tk.Button(
             form, text="Guardar Actividad", command=self.__registrar_actividad,
             bg="#2E8B57", fg="white", font=("Segoe UI", 9, "bold"), pady=5
         ).pack(fill="x", pady=(0, 6))
 
         fila_botones = tk.Frame(form, bg="white")
-        fila_botones.pack(fill="x")
+        fila_botones.pack(fill="x", pady=(0, 12))
         tk.Button(fila_botones, text="Editar", command=self.__actualizar_registro, bg="#2B6CB0", fg="white").pack(side="left", expand=True, fill="x", padx=(0, 3))
         tk.Button(fila_botones, text="Eliminar", command=self.__eliminar_registro, bg="#C53030", fg="white").pack(side="left", expand=True, fill="x", padx=3)
         tk.Button(fila_botones, text="Limpiar", command=self.__limpiar_formulario, bg="#718096", fg="white").pack(side="left", expand=True, fill="x", padx=(3, 0))
 
-        # --- PANEL DERECHO: ESTADO + TABLA ---
+        # --- SECCIÓN CONTROL IoT (WOKWI + MQTT) ---
+        panel_iot = tk.LabelFrame(form, text=" Control Hardware Wokwi (MQTT) ", bg="#F8FAFC", padx=8, pady=8, font=("Segoe UI", 9, "bold"), fg="#1F4E78")
+        panel_iot.pack(fill="x", pady=(4, 0))
+
+        # Botón MQTT 1: Servomotor Dispensador
+        tk.Button(
+            panel_iot, text="🍖 Dispensar Alimento (Servo)",
+            command=self.__mqtt_dispensar,
+            bg="#D97706", fg="white", font=("Segoe UI", 9, "bold"), pady=5
+        ).pack(fill="x", pady=(0, 6))
+
+        # Botón MQTT 2: Buzzer y LED Alerta Clínica
+        self.btn_alerta_mqtt = tk.Button(
+            panel_iot, text="🚨 Activar Alerta Clínica (Buzzer)",
+            command=self.__mqtt_alternar_alerta,
+            bg="#DC2626", fg="white", font=("Segoe UI", 9, "bold"), pady=5
+        )
+        self.btn_alerta_mqtt.pack(fill="x")
+
+        # Panel derecho: Estado + Tabla
         derecho = tk.Frame(contenedor, bg="#F4F6F9")
         derecho.pack(side="right", fill="both", expand=True)
 
-        # Estado y barra de progreso
         panel_estado = tk.LabelFrame(derecho, text=" Estado Diario ", bg="white", padx=10, pady=8, font=("Segoe UI", 9, "bold"))
         panel_estado.pack(fill="x", pady=(0, 8))
 
@@ -144,7 +190,6 @@ class InterfazPetly:
         self.barra_bienestar = ttk.Progressbar(panel_estado, orient="horizontal", mode="determinate", maximum=100)
         self.barra_bienestar.pack(fill="x")
 
-        # Tabla histórica
         panel_tabla = tk.LabelFrame(derecho, text=" Bitácora de Actividades ", bg="white", padx=10, pady=8, font=("Segoe UI", 9, "bold"))
         panel_tabla.pack(fill="both", expand=True)
 
@@ -168,6 +213,30 @@ class InterfazPetly:
         scroll.pack(side="right", fill="y")
 
         self.tree.bind("<<TreeviewSelect>>", self.__seleccionar_fila_tree)
+        self.root.protocol("WM_DELETE_WINDOW", self.__cerrar_aplicacion)
+
+    # --- ACCIONES MQTT ---
+    def __mqtt_dispensar(self):
+        mascota = self.var_mascota.get() or "Mascota"
+        if self.__cliente_mqtt:
+            self.__cliente_mqtt.activar_dispensador(mascota)
+            messagebox.showinfo("MQTT Enviado", f"Orden enviada a Wokwi: Dispensador activado para {mascota}.")
+        else:
+            messagebox.showwarning("Sin MQTT", "El cliente MQTT no está configurado.")
+
+    def __mqtt_alternar_alerta(self):
+        mascota = self.var_mascota.get() or "Mascota"
+        if not self.__cliente_mqtt:
+            messagebox.showwarning("Sin MQTT", "El cliente MQTT no está configurado.")
+            return
+
+        self.__alerta_activa = not self.__alerta_activa
+        if self.__alerta_activa:
+            self.__cliente_mqtt.activar_alerta_clinica(mascota, "ON")
+            self.btn_alerta_mqtt.config(text="🔕 Apagar Alerta Clínica (Buzzer)", bg="#4B5563")
+        else:
+            self.__cliente_mqtt.activar_alerta_clinica(mascota, "OFF")
+            self.btn_alerta_mqtt.config(text="🚨 Activar Alerta Clínica (Buzzer)", bg="#DC2626")
 
     def __actualizar_tareas_por_usuario(self, event=None):
         usuario = self.__usuarios.get(self.var_usuario.get())
@@ -219,13 +288,22 @@ class InterfazPetly:
             nombre_m = self.var_mascota.get()
             etiqueta_u = self.var_usuario.get()
             actividad = self.var_actividad.get()
+            prioridad = self.var_prioridad.get()
             if not nombre_m or not etiqueta_u or not actividad:
                 raise ValueError("Completa mascota, responsable y actividad.")
 
             nuevo_registro = self.__usuarios[etiqueta_u].realizar_tarea(
-                self.__mascotas[nombre_m], actividad, self.var_observaciones.get(), self.var_prioridad.get()
+                self.__mascotas[nombre_m], actividad, self.var_observaciones.get(), prioridad
             )
             self.__backend.guardar_registro(nuevo_registro)
+
+            # Integración automática con Wokwi al registrar
+            if self.__cliente_mqtt:
+                if "aliment" in actividad.lower() or "comida" in actividad.lower() or "desayuno" in actividad.lower():
+                    self.__cliente_mqtt.activar_dispensador(nombre_m)
+                if prioridad == "Urgente" and not self.__alerta_activa:
+                    self.__mqtt_alternar_alerta()
+
             self.__refrescar_treeview()
             self.__actualizar_panel_bienestar()
             self.__limpiar_formulario()
@@ -308,11 +386,13 @@ class InterfazPetly:
         win.configure(bg="#F4F6F9")
         win.grab_set()
 
-        # Nueva mascota
         frame_m = tk.LabelFrame(win, text=" Nueva Mascota ", bg="white", padx=10, pady=8, font=("Segoe UI", 9, "bold"))
         frame_m.pack(fill="x", padx=10, pady=8)
 
-        var_nom, var_esp, var_raza, var_peso = tk.StringVar(), tk.StringVar(value="Perro"), tk.StringVar(), tk.StringVar()
+        var_nom = tk.StringVar()
+        var_esp = tk.StringVar(value="Perro")
+        var_raza = tk.StringVar()
+        var_peso = tk.StringVar()
 
         tk.Label(frame_m, text="Nombre:", bg="white").grid(row=0, column=0, sticky="w")
         tk.Entry(frame_m, textvariable=var_nom, width=16).grid(row=0, column=1, padx=4, pady=2)
@@ -337,14 +417,15 @@ class InterfazPetly:
                 self.combo_mascota["values"] = list(self.__mascotas.keys())
                 self.var_mascota.set(nombre)
                 self.__actualizar_panel_bienestar()
-                var_nom.set(""); var_raza.set(""); var_peso.set("")
+                var_nom.set("")
+                var_raza.set("")
+                var_peso.set("")
                 messagebox.showinfo("Guardado", f"{nombre} agregada.", parent=win)
             except ValueError as e:
                 messagebox.showwarning("Aviso", str(e), parent=win)
 
         tk.Button(frame_m, text="Agregar Mascota", command=guardar_mascota, bg="#2E8B57", fg="white").grid(row=2, column=0, columnspan=4, sticky="ew", pady=(6, 0))
 
-        # Recordatorios
         frame_r = tk.LabelFrame(win, text=" Recordatorios ", bg="white", padx=10, pady=8, font=("Segoe UI", 9, "bold"))
         frame_r.pack(fill="both", expand=True, padx=10, pady=(0, 10))
 
@@ -360,7 +441,8 @@ class InterfazPetly:
 
         fila_rec = tk.Frame(frame_r, bg="white")
         fila_rec.pack(fill="x")
-        var_hora, var_desc = tk.StringVar(value="09:00"), tk.StringVar()
+        var_hora = tk.StringVar(value="09:00")
+        var_desc = tk.StringVar()
         tk.Entry(fila_rec, textvariable=var_hora, width=7).pack(side="left", padx=(0, 4))
         tk.Entry(fila_rec, textvariable=var_desc).pack(side="left", fill="x", expand=True, padx=(0, 4))
 
@@ -377,6 +459,11 @@ class InterfazPetly:
 
         tk.Button(fila_rec, text="+", command=añadir_rec, bg="#1F4E78", fg="white", width=3).pack(side="left", padx=(0, 2))
         tk.Button(fila_rec, text="✓", command=completar_rec, bg="#2E8B57", fg="white", width=3).pack(side="left")
+
+    def __cerrar_aplicacion(self):
+        if self.__cliente_mqtt:
+            self.__cliente_mqtt.desconectar()
+        self.root.quit()
 
     def iniciar(self):
         self.root.mainloop()
