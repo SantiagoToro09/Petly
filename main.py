@@ -2,9 +2,9 @@ from mascota import Mascota
 from administrador import Administrador
 from cuidador import Cuidador
 from veterinario import Veterinario
-from alerta_salud import Alerta_Salud
+from alerta_salud import alerta_salud
 from recordatorio import Recordatorio
-from gestor_excel import GestorExcel
+from Gestor_Excel import GestorExcel
 from Interfaz_Petly import InterfazPetly
 from cliente_mqtt import ClienteMQTTPetly
 
@@ -27,7 +27,7 @@ usuarios_sistema = [
     Veterinario(201, "Dra. Sofía", "TP-84920", "VetCare Pereira")
 ]
 
-sistema_alertas = Alerta_Salud()
+sistema_alertas = alerta_salud()
 
 recordatorios_iniciales = [
     Recordatorio(1, "Max", "08:00", "Servir desayuno balanceado", "Andrés (Hijo)"),

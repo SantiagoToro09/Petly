@@ -1,7 +1,7 @@
 from datetime import datetime
 
 
-class AlertaSalud:
+class alerta_salud:
     def __init__(self):
         self.__metas_diarias = ["Alimentar", "Pasear", "Cepillar"]
 
